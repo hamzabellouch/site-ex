@@ -36,7 +36,7 @@
   ],
   "browser_specific_settings": {
     "gecko": {
-      "id": "site-extractor@extension",
+      "id": "site-extractor@tkno",
       "strict_min_version": "109.0"
     }
   },
