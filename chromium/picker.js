@@ -26,10 +26,16 @@
     return out;
   }
   function pretty(css) {
-    let out = '', ind = 0, paren = 0, q = null;
+    let out = '', ind = 0, paren = 0, q = null, cmt = false;
     for (let i = 0; i < css.length; i++) {
       const ch = css[i];
+      if (cmt) {
+        out += ch;
+        if (ch === '*' && css[i + 1] === '/') { out += '/'; i++; cmt = false; out += '\n' + '  '.repeat(ind); }
+        continue;
+      }
       if (q) { out += ch; if (ch === '\\') out += css[++i] || ''; else if (ch === q) q = null; continue; }
+      if (ch === '/' && css[i + 1] === '*') { cmt = true; out += '/*'; i++; continue; }
       if (ch === '"' || ch === "'") { q = ch; out += ch; continue; }
       if (ch === '(') paren++; else if (ch === ')') paren = Math.max(0, paren - 1);
       if (paren > 0) { out += ch; continue; }
@@ -37,7 +43,7 @@
       else if (ch === '}') { ind = Math.max(0, ind - 1); out = out.replace(/\s+$/, '') + '\n' + '  '.repeat(ind) + '}' + (ind === 0 ? '\n\n' : '\n' + '  '.repeat(ind)); }
       else if (ch === ';') out += ';\n' + '  '.repeat(ind);
       else if (/\s/.test(ch)) { if (!/\s$/.test(out)) out += ' '; }
-      else { out += ch; if (ch === '/' && out.slice(-2) === '*/') out += '\n' + '  '.repeat(ind); }
+      else out += ch;
     }
     return out.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
   }
@@ -191,34 +197,54 @@
     }
   }
 
-  async function extract(root) {
+  async function extract(rootInput) {
+    const rawRoots = Array.isArray(rootInput) ? rootInput : [rootInput];
+    const roots = rawRoots.filter((el, idx) => el && rawRoots.indexOf(el) === idx && !rawRoots.some((o) => o !== el && o.contains(el)));
+    const root = roots[0];
     const base = document.baseURI;
-    const nodes = [root, ...root.querySelectorAll('*')];
+    const nodes = [];
+    for (const r of roots) nodes.push(r, ...r.querySelectorAll('*'));
 
     /* ---- HTML ---- */
-    const clone = root.cloneNode(true);
-    const inlineScripts = [], extScripts = [];
-    clone.querySelectorAll('script').forEach((s) => {
-      if (s.getAttribute('src')) extScripts.push(absUrl(s.getAttribute('src'), base));
-      else if (s.textContent.trim()) inlineScripts.push(s.textContent);
-      s.remove();
-    });
-    const handlers = [], handlerCodes = [];
-    [clone, ...clone.querySelectorAll('*')].forEach((el) => {
-      for (const a of ['src', 'href', 'poster', 'data-src', 'data-original', 'action']) {
-        const v = el.getAttribute(a);
-        if (v && !/^(data:|blob:|#|javascript:|mailto:|tel:)/i.test(v.trim())) el.setAttribute(a, absUrl(v, base));
+    const inlineScripts = [], extScripts = [], handlers = [], handlerCodes = [];
+    const wrapShell = (el) => {
+      const openTags = [], closeTags = [];
+      for (let a = el.parentElement, d = 0; a && a !== document.body && a !== document.documentElement && d < 12; a = a.parentElement, d++) {
+        const tag = a.tagName.toLowerCase();
+        if (VOID.has(tag)) continue;
+        const shell = a.cloneNode(false).outerHTML, closer = '</' + tag + '>';
+        openTags.unshift(shell.slice(0, shell.length - closer.length));
+        closeTags.push(closer);
       }
-      const ss = el.getAttribute('srcset');
-      if (ss) el.setAttribute('srcset', ss.split(',').map((p) => {
-        const [u, ...d] = p.trim().split(/\s+/);
-        return absUrl(u, base) + (d.length ? ' ' + d.join(' ') : '');
-      }).join(', '));
-      const st = el.getAttribute('style');
-      if (st && /url\(/i.test(st)) el.setAttribute('style', absCss(st, base));
-      for (const at of [...el.attributes]) if (/^on/i.test(at.name)) { handlers.push(`<${describe(el)}> ${at.name}="${at.value}"`); handlerCodes.push(at.value); }
+      return { open: openTags.join(''), close: closeTags.join('') };
+    };
+    const htmlParts = roots.map((r) => {
+      const clone = r.cloneNode(true);
+      clone.querySelectorAll('script').forEach((s) => {
+        if (s.getAttribute('src')) extScripts.push(absUrl(s.getAttribute('src'), base));
+        else if (s.textContent.trim()) inlineScripts.push(s.textContent);
+        s.remove();
+      });
+      [clone, ...clone.querySelectorAll('*')].forEach((el) => {
+        for (const a of ['src', 'href', 'poster', 'data-src', 'data-original', 'action']) {
+          const v = el.getAttribute(a);
+          if (v && !/^(data:|blob:|#|javascript:|mailto:|tel:)/i.test(v.trim())) el.setAttribute(a, absUrl(v, base));
+        }
+        const ss = el.getAttribute('srcset');
+        if (ss) el.setAttribute('srcset', ss.split(/,\s+|(?<=\s\d+(?:\.\d+)?[wx]),/i).map((p) => {
+          const [u, ...d] = p.trim().split(/\s+/);
+          return absUrl(u, base) + (d.length ? ' ' + d.join(' ') : '');
+        }).join(', '));
+        const st = el.getAttribute('style');
+        if (st && /url\(/i.test(st)) el.setAttribute('style', absCss(st, base));
+        for (const at of [...el.attributes]) if (/^on/i.test(at.name)) { handlers.push(`<${describe(el)}> ${at.name}="${at.value}"`); handlerCodes.push(at.value); }
+      });
+      const part = clone.outerHTML.length < 1500000 ? fmt(clone, 0).trim() : clone.outerHTML;
+      if (roots.length === 1) return part;
+      const sh = wrapShell(r);
+      return sh.open + (sh.open ? '\n' : '') + part + (sh.close ? '\n' : '') + sh.close;
     });
-    const html = clone.outerHTML.length < 1500000 ? fmt(clone, 0).trim() : clone.outerHTML;
+    const html = htmlParts.join('\n\n');
 
     /* ---- CSS ---- */
     const fams = new Set(), anims = new Set();
@@ -239,7 +265,7 @@
         if (/[>+~]$/.test(s)) s += ' *';
         try {
           if (rootEls.some((e) => e.matches(s))) return 2;
-          if (root.matches(s) || root.querySelector(s)) res = 1;
+          if (roots.some((r) => r.matches(s) || r.querySelector(s))) res = 1;
         } catch {}
       }
       return res;
@@ -374,7 +400,7 @@
     } catch {}
     let extCount = 0;
     for (const [i, sc] of liveScripts.entries()) {
-      if (root.contains(sc) || !isJsScript(sc)) continue;
+      if (roots.some((r) => r.contains(sc)) || !isJsScript(sc)) continue;
       const mod = scriptType(sc) === 'module';
       if (sc.src) {
         if (extCount++ >= 20 || SKIP_HOST.test(hostOf(sc.src))) continue;
@@ -399,30 +425,24 @@
       matchedExt.slice(0, 8).map((m) => `// ${m.url}\n//   references: ${m.hit.slice(0, 8).join(', ')}\n` + m.snippets.map((x) => '//   …' + x + '…').join('\n')).join('\n\n'));
     if (!js.length) js.push('// No JavaScript clearly tied to this element was found.\n// If it has behavior (interaction or animation), it most likely comes from a library or bundled file that cannot be separated automatically.');
 
-    // ancestor chain (empty shells) so selectors like ".parent .child" still match in the preview / ZIP
-    const openTags = [], closeTags = [];
-    for (let a = root.parentElement, d = 0; a && a !== document.body && a !== document.documentElement && d < 12; a = a.parentElement, d++) {
-      const tag = a.tagName.toLowerCase();
-      if (VOID.has(tag)) continue;
-      const shell = a.cloneNode(false).outerHTML, closer = '</' + tag + '>';
-      openTags.unshift(shell.slice(0, shell.length - closer.length));
-      closeTags.push(closer);
-    }
+    const singleShell = roots.length === 1 ? wrapShell(root) : { open: '', close: '' };
     const attrStr = (el) => el ? [...el.attributes].map((at) => at.name + '="' + at.value.replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '"').join(' ') : '';
     const accurate = buildAccurate(root, fontRules);
     const shadowCount = nodes.filter((n) => n.shadowRoot).length;
 
     return {
-      url: location.href, title: document.title, selector: pathOf(root), tag: root.tagName.toLowerCase(),
+      url: location.href, title: document.title,
+      selector: roots.length === 1 ? pathOf(root) : `${roots.length} elements (${roots.map(describe).join(', ')})`,
+      tag: root.tagName.toLowerCase(),
       html, css, js: js.join('\n\n'), extScripts,
       htmlAttrs: attrStr(document.documentElement), bodyAttrs: attrStr(document.body),
-      wrapOpen: openTags.join(''), wrapClose: closeTags.join(''),
+      wrapOpen: singleShell.open, wrapClose: singleShell.close,
       accurate, shadowCount,
       // everything the live preview (and the code ZIP) executes, in the page's original order
       run: (() => {
         const items = [];
         liveScripts.forEach((sc, i) => {
-          if (!root.contains(sc) || !isJsScript(sc)) return;
+          if (!roots.some((r) => r.contains(sc)) || !isJsScript(sc)) return;
           const mod = scriptType(sc) === 'module';
           if (sc.src) items.push({ i, src: sc.src, mod });
           else if (sc.textContent.trim()) items.push({ i, text: sc.textContent, mod });
@@ -452,7 +472,29 @@
   document.documentElement.append(box, tip, bar);
 
   let target = null;
-  const ours = (el) => el === box || el === tip || el === bar || el?.id === '__site_extractor_toolbar_host__' || el?.closest?.('#__site_extractor_toolbar_host__');
+  let interactMode = false;
+  const picked = [];
+  const ours = (el) => el === box || el === tip || el === bar || picked.some((p) => p.mark === el) || el?.id === '__site_extractor_toolbar_host__' || el?.closest?.('#__site_extractor_toolbar_host__');
+  function updateBar() {
+    if (interactMode) {
+      bar.style.background = '#2563eb';
+      bar.textContent = `${picked.length} selected  •  Interact freely on page  •  End to pick again  •  Enter to extract`;
+    } else {
+      bar.style.background = '#49868d';
+      bar.textContent = picked.length
+        ? `${picked.length} selected  •  Click/Enter extract  •  → add & interact  •  ↑↓ parent/child  •  Esc cancel`
+        : 'Click to pick  •  → add & interact  •  ↑ parent  •  ↓ child  •  Esc cancel';
+    }
+  }
+  updateBar();
+  function addPicked(el) {
+    if (!el || picked.some((p) => p.el === el)) return;
+    const r = el.getBoundingClientRect();
+    const mark = document.createElement('div');
+    mark.style.cssText = `position:fixed;pointer-events:none;z-index:${Z - 1};border:2px dashed #059669;background:rgba(5,150,105,.16);box-sizing:border-box;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px`;
+    document.documentElement.append(mark);
+    picked.push({ el, mark });
+  }
   function show(el) {
     target = el;
     const r = el.getBoundingClientRect();
@@ -463,21 +505,24 @@
     tip.style.top = (r.top > 30 ? r.top - 28 : r.bottom + 4) + 'px';
   }
   const stop = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
+  const stopIfPicking = (e) => { if (!interactMode) stop(e); };
   function cleanup() {
     for (const [t, f] of handlersMap) window.removeEventListener(t, f, true);
     box.remove(); tip.remove(); bar.remove();
+    picked.forEach((p) => p.mark.remove());
     window.__sePickerActive = false;
   }
   async function finish() {
-    const el = target;
+    const list = picked.map((p) => p.el);
+    if (!interactMode && target && !list.includes(target)) list.push(target);
     cleanup();
-    if (!el) return;
+    if (!list.length) return;
     const toast = document.createElement('div');
-    toast.textContent = 'Extracting element...';
+    toast.textContent = list.length > 1 ? `Extracting ${list.length} elements...` : 'Extracting element...';
     toast.style.cssText = `position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:${Z};background:#059669;color:#fff;font:14px 'Segoe UI',system-ui,Arial,sans-serif;padding:8px 18px;border-radius:999px`;
     document.documentElement.append(toast);
     try {
-      const bundle = await extract(el);
+      const bundle = await extract(list.length === 1 ? list[0] : list);
       await chrome.runtime.sendMessage({ type: 'pickResult', bundle });
     } catch (e) {
       alert('Extraction failed: ' + (e && e.message || e));
@@ -485,13 +530,26 @@
     toast.remove();
   }
   const handlersMap = [
-    ['mousemove', (e) => { const el = document.elementFromPoint(e.clientX, e.clientY); if (el && !ours(el) && el !== document.documentElement) show(el); }],
-    ['click', (e) => { stop(e); finish(); }],
-    ['mousedown', stop], ['mouseup', stop], ['pointerdown', stop], ['pointerup', stop], ['touchstart', stop],
+    ['mousemove', (e) => {
+      if (interactMode) return;
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      if (el && !ours(el) && el !== document.documentElement) show(el);
+    }],
+    ['click', (e) => { if (!interactMode) { stop(e); finish(); } }],
+    ['mousedown', stopIfPicking], ['mouseup', stopIfPicking], ['pointerdown', stopIfPicking], ['pointerup', stopIfPicking],
     ['keydown', (e) => {
       if (e.key === 'Escape') { stop(e); cleanup(); }
-      else if (e.key === 'ArrowUp' && target && target.parentElement && target.parentElement !== document.documentElement) { stop(e); show(target.parentElement); }
-      else if (e.key === 'ArrowDown' && target && target.firstElementChild) { stop(e); show(target.firstElementChild); }
+      else if (e.key === 'End' && interactMode) { stop(e); interactMode = false; updateBar(); }
+      else if (e.key === 'ArrowRight' && !interactMode && target) {
+        stop(e);
+        addPicked(target);
+        interactMode = true;
+        box.style.display = 'none';
+        tip.style.display = 'none';
+        updateBar();
+      }
+      else if (e.key === 'ArrowUp' && !interactMode && target && target.parentElement && target.parentElement !== document.documentElement) { stop(e); show(target.parentElement); }
+      else if (e.key === 'ArrowDown' && !interactMode && target && target.firstElementChild) { stop(e); show(target.firstElementChild); }
       else if (e.key === 'Enter') { stop(e); finish(); }
     }]
   ];

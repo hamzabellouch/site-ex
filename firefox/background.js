@@ -39,6 +39,7 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       max: msg.all ? '500' : '1',
       js: '1'
     });
+    if (sender?.tab?.id) q.set('tabId', String(sender.tab.id));
     api.tabs.create({ url: api.runtime.getURL('crawler.html') + '?' + q })
       .then(() => sendResponse({ ok: true }))
       .catch((e) => sendResponse({ ok: false, error: String(e) }));

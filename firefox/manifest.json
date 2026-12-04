@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Site Extractor",
-  "version": "1.0.0",
+  "version": "1.5.0",
   "description": "Extract a live page, all linked pages, or a single element (HTML, CSS and JS)",
   "permissions": [
     "activeTab",
@@ -39,9 +39,6 @@
       "id": "site-extractor@extension",
       "strict_min_version": "109.0"
     }
-  },
-  "sandbox": {
-    "pages": ["preview.html"]
   },
   "icons": {
     "16": "icons/icon16.png",

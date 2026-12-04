@@ -5,7 +5,7 @@ async function activeTab() {
 }
 async function start(all) {
   const tab = await activeTab(); if (!tab) return;
-  const q = new URLSearchParams({ url: tab.url, depth: all ? '50' : '0', max: all ? '500' : '1', js: '1' });
+  const q = new URLSearchParams({ url: tab.url, depth: all ? '50' : '0', max: all ? '500' : '1', js: '1', tabId: String(tab.id) });
   chrome.tabs.create({ url: chrome.runtime.getURL('crawler.html') + '?' + q });
   window.close();
 }

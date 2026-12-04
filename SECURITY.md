@@ -6,8 +6,8 @@ The following versions of **Site Extractor** are currently supported with securi
 
 | Version | Supported |
 | -------- | --------- |
-| 1.0.x (latest release) | ✅ |
-| < 1.0.0 | ❌ |
+| 1.5.x (latest release) | ✅ |
+| < 1.5.0 | ❌ |
 
 ---
 
@@ -34,7 +34,7 @@ When submitting a report, please include:
 
 - Browser name and version (e.g., Chrome 129, Firefox 131)
 - Operating system and version
-- Site Extractor version (e.g., v1.0.0)
+- Site Extractor version (e.g., v1.5.0)
 - Steps to reproduce the issue
 - Target webpage URL or sample HTML/DOM structure (if applicable)
 - Screenshots, logs, or console errors (if available)

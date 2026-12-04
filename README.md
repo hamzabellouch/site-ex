@@ -136,7 +136,7 @@ firefox/
 > There is always a possibility of error or website incompatibility, so we assume no responsibility for any inaccuracies.
 
 </p>
-<h3 align="center">Version 1.0.0</h3>
+<h3 align="center">Version 1.5.0</h3>
 <p align="center">
 </p>
 

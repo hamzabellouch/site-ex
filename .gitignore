@@ -1,20 +1,77 @@
-# Version control
-.git/
-
-# OS metadata
-.DS_Store
+# Operating System Files
 Thumbs.db
-desktop.ini
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+*.stackdump
+[Dd]esktop.ini
+$RECYCLE.BIN/
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
 
-# Build and IDE files
+# Editor & IDE Directories / Files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+*.sublime-project
+*.sublime-workspace
+
+# Environment Variables, Secrets & Credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pkcs12
+*.pfx
+*.p12
+*.cer
+*.crt
+credentials.json
+token.json
+id_rsa*
+*.pub
+
+# Compressed archives & package releases
+*.crx
+*.xpi
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.rar
+*.7z
+
+# Node / Package manager (if ever used)
 node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Build outputs & caches
 dist/
 build/
-.vscode/
-.idea/
+out/
+.cache/
+tmp/
+temp/
+_metadata/
 
-# Environment and secrets
-.env
+# Log files
+*.log
+
+# AI / Assistant Scratchpads
+.system_generated/
+scratch/
+
+# Project-specific ignores
+.git/
+desktop.ini
 .env.local
 .env.*.local
-*.log

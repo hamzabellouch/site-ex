@@ -3,6 +3,8 @@
   if (!b) { document.body.textContent = 'No data found. Pick an element from a page first.'; return; }
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  const escHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const safeStyle = (t) => String(t).replace(/<\/style/gi, '<\\/style');
   $('t-html').value = b.html;
   $('t-css').value = b.css;
   $('t-js').value = b.js;
@@ -10,7 +12,7 @@
   const hasAcc = !!(b.accurate && b.accurate.html);
 
   /* ---------- documents ---------- */
-  const accurateDoc = (withBase) => `<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n${withBase ? `<base href="${esc(b.url)}">\n` : ''}<style>\n${b.accurate.fontCss}\nbody { margin: 0; }\n</style>\n</head>\n<body>\n${b.accurate.html}\n</body>\n</html>\n`;
+  const accurateDoc = (withBase) => `<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n${withBase ? `<base href="${esc(b.url)}">\n` : ''}<style>\n${safeStyle(b.accurate.fontCss)}\nbody { margin: 0; }\n</style>\n</head>\n<body>\n${b.accurate.html}\n</body>\n</html>\n`;
 
   /* ---------- preview ---------- */
   const run = b.run || { external: b.extScripts || [], inline: [] };
@@ -32,7 +34,7 @@
   };
   const itemText = (it) => (it.src ? loadScript(it.src) : Promise.resolve(it.text));
   const safeScript = (t) => String(t).replace(/<\/script/gi, '<\\/script');
-  const errorHook = `<script>(function(){var s=function(m){try{parent.postMessage({type:'preview-error',msg:String(m).slice(0,300)},'*')}catch(e){}};window.addEventListener('error',function(e){s((e.message||'error')+(e.filename?' ('+e.filename.split('/').pop()+':'+e.lineno+')':''));e.preventDefault()});window.addEventListener('unhandledrejection',function(e){s('Unhandled promise: '+((e.reason&&e.reason.message)||e.reason));e.preventDefault()});var ce=console.error;console.error=function(){s([].slice.call(arguments).join(' '));ce.apply(console,arguments)};})();<\/script>`;
+  const errorHook = `<script>(function(){var mk=function(){var d={};return{getItem:function(k){return Object.prototype.hasOwnProperty.call(d,k)?d[k]:null},setItem:function(k,v){d[k]=String(v)},removeItem:function(k){delete d[k]},clear:function(){d={}},key:function(i){return Object.keys(d)[i]||null},get length(){return Object.keys(d).length}}};['localStorage','sessionStorage'].forEach(function(n){try{void window[n]}catch(e){try{var m=mk();Object.defineProperty(window,n,{configurable:true,get:function(){return m}})}catch(_){}}});var s=function(m){try{parent.postMessage({type:'preview-error',msg:String(m).slice(0,300)},'*')}catch(e){}};window.addEventListener('error',function(e){s((e.message||'error')+(e.filename?' ('+e.filename.split('/').pop()+':'+e.lineno+')':''));e.preventDefault()});window.addEventListener('unhandledrejection',function(e){var r=e.reason;if(r&&r.name==='NotAllowedError'){e.preventDefault();return}s('Unhandled promise: '+((r&&r.message)||r));e.preventDefault()});var ce=console.error;console.error=function(){s([].slice.call(arguments).join(' '));ce.apply(console,arguments)};})();<\/script>`;
   let refErrors = [];
   const addErr = (msg) => {
     const box = $('pconsole');
@@ -41,22 +43,84 @@
     const m = /ReferenceError: ([\w$]+) is not defined/.exec(msg);
     if (m) refErrors.push(m[1]);
   };
+  const toBase64 = (buf) => {
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  };
+  let previewAssetsPromise = null;
+  function getPreviewAssets() {
+    if (previewAssetsPromise) return previewAssetsPromise;
+    previewAssetsPromise = (async () => {
+      const urls = new Set();
+      const spriteBases = new Set();
+      const add = (u) => {
+        if (!u || !/^https?:/i.test(u.trim())) return;
+        urls.add(u.trim().split('#')[0]);
+      };
+      [b.html, b.wrapOpen || '', b.wrapClose || ''].forEach((h) => {
+        scanHtml(h, add);
+        const d = new DOMParser().parseFromString('<body>' + h + '</body>', 'text/html');
+        d.querySelectorAll('use').forEach((el) => {
+          const href = (el.getAttribute('href') || el.getAttribute('xlink:href') || '').trim();
+          if (/^https?:/i.test(href) && href.includes('#')) spriteBases.add(href.split('#')[0]);
+        });
+      });
+      scanCss(b.css, add);
+      const map = new Map();
+      const spriteDefs = [];
+      const list = [...urls];
+      const one = async (u) => {
+        try {
+          const r = await fetch(u, { credentials: 'include' });
+          if (!r.ok) return;
+          const ct = (r.headers.get('content-type') || '').split(';')[0].trim();
+          const buf = await r.arrayBuffer();
+          if (buf.byteLength > 2 * 1024 * 1024) return;
+          if (spriteBases.has(u) && (/svg/i.test(ct) || /\.svg(\?|#|$)/i.test(u))) {
+            const svgTxt = new TextDecoder().decode(buf);
+            const sdoc = new DOMParser().parseFromString(svgTxt, 'image/svg+xml');
+            const rootSvg = sdoc.querySelector('svg');
+            if (rootSvg) {
+              spriteDefs.push(rootSvg.innerHTML);
+              map.set(u + '#', '#');
+              return;
+            }
+          }
+          const mime = ct || (/\.svg(\?|#|$)/i.test(u) ? 'image/svg+xml' : /\.woff2(\?|#|$)/i.test(u) ? 'font/woff2' : 'application/octet-stream');
+          map.set(u, `data:${mime};base64,${toBase64(buf)}`);
+        } catch {}
+      };
+      await Promise.all(Array.from({ length: 6 }, async () => { while (list.length) await one(list.shift()); }));
+      const spriteHtml = spriteDefs.length ? `<svg style="display:none" aria-hidden="true">${spriteDefs.join('')}</svg>\n` : '';
+      return { map, spriteHtml };
+    })();
+    return previewAssetsPromise;
+  }
   async function liveDoc(withJs) {
     let status = '';
     let tags = '';
-    if (withJs) {
-      const items = currentItems();
-      const texts = await Promise.all(items.map(itemText));
-      let ok = 0;
-      items.forEach((it, k) => {
-        if (texts[k] == null) return;
-        ok++;
-        tags += `<script${it.mod ? ' type="module"' : ''}>\n${safeScript(texts[k])}\n<\/script>\n`;
-      });
-      status = `Scripts executed: ${ok} of ${items.length} script(s)` +
-        (resolved.size ? `, including ${resolved.size} added automatically to satisfy missing dependencies` : '') + '.';
-    } else status = 'JavaScript is off in this view (HTML + CSS only).';
-    const doc = `<!DOCTYPE html>\n<html ${b.htmlAttrs || ''}>\n<head>\n<meta charset="utf-8">\n<base href="${esc(b.url)}">\n${errorHook}\n<style>\n${b.css}\n</style>\n</head>\n<body ${b.bodyAttrs || ''}>\n${b.wrapOpen || ''}\n${b.html}\n${b.wrapClose || ''}\n${tags}\n</body>\n</html>\n`;
+    const [pvAssets] = await Promise.all([
+      getPreviewAssets(),
+      (async () => {
+        if (!withJs) return;
+        const items = currentItems();
+        const texts = await Promise.all(items.map(itemText));
+        let ok = 0;
+        items.forEach((it, k) => {
+          if (texts[k] == null) return;
+          ok++;
+          tags += `<script${it.mod ? ' type="module"' : ''}>\n${safeScript(texts[k])}\n<\/script>\n`;
+        });
+        status = `Scripts executed: ${ok} of ${items.length} script(s)` +
+          (resolved.size ? `, including ${resolved.size} added automatically to satisfy missing dependencies` : '') + '.';
+      })()
+    ]);
+    if (!withJs) status = 'JavaScript is off in this view (HTML + CSS only).';
+    const cssIn = applyMap(safeStyle(b.css), pvAssets.map, false);
+    const bodyIn = applyMap(`${b.wrapOpen || ''}\n${b.html}\n${b.wrapClose || ''}`, pvAssets.map, true);
+    const doc = `<!DOCTYPE html>\n<html ${b.htmlAttrs || ''}>\n<head>\n<meta charset="utf-8">\n<base href="${esc(b.url)}">\n${errorHook}\n<style>\n${cssIn}\n</style>\n</head>\n<body ${b.bodyAttrs || ''}>\n${pvAssets.spriteHtml}${bodyIn}\n${tags}\n</body>\n</html>\n`;
     return { doc, status };
   }
 
@@ -99,7 +163,6 @@
   async function setMode(m, round = 0) {
     const my = ++seq;
     refErrors = [];
-    ['live', 'ext', 'acc'].forEach((k) => $('m-' + k).classList.toggle('on', k === m));
     $('pstatus').textContent = round ? `Resolving dependencies (round ${round})…` : 'Loading…';
     $('pconsole').hidden = true;
     $('pconsole').textContent = '';
@@ -112,18 +175,16 @@
     f.id = 'frame';
     f.src = 'preview.html';
     $('frame').replaceWith(f);
-    f.addEventListener('load', () => f.contentWindow.postMessage({ type: 'render', doc }, '*'));
+    f.addEventListener('load', () => {
+      if (my !== seq || !f.contentWindow) return;
+      f.contentWindow.postMessage({ type: 'render', doc }, '*');
+    });
     $('pstatus').textContent = status;
     if (m === 'live') resolveDeps(my, round);
   }
   window.addEventListener('message', (e) => {
     if (e.data && e.data.type === 'preview-error' && e.source === $('frame').contentWindow) addErr(e.data.msg);
   });
-  $('m-acc').disabled = !hasAcc;
-  $('zipacc').disabled = !hasAcc;
-  $('m-live').addEventListener('click', () => setMode('live'));
-  $('m-ext').addEventListener('click', () => setMode('ext'));
-  $('m-acc').addEventListener('click', () => setMode('acc'));
   setMode('live');
 
   /* ---------- expanded preview (centered overlay with blurred background) ---------- */
@@ -140,12 +201,19 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && stage.classList.contains('expanded')) setExpanded(false); });
 
   let cur = 'html';
+  const dlInfo = {
+    html: { label: 'Download HTML', file: 'index.html', mime: 'text/html;charset=utf-8' },
+    css: { label: 'Download CSS', file: 'style.css', mime: 'text/css;charset=utf-8' },
+    js: { label: 'Download JS', file: 'script.js', mime: 'text/javascript;charset=utf-8' },
+    prev: { label: 'Download ZIP' }
+  };
   document.querySelectorAll('.tabs button[data-t]').forEach((btn) => btn.addEventListener('click', () => {
     cur = btn.dataset.t;
     if (cur !== 'prev') setExpanded(false);
     document.querySelectorAll('.tabs button[data-t]').forEach((x) => x.classList.toggle('on', x === btn));
     document.querySelectorAll('.pane').forEach((p) => p.classList.toggle('on', p.id === 'p-' + cur));
     $('copy').style.display = cur === 'prev' ? 'none' : '';
+    if (!$('zip').disabled) $('zip').textContent = dlInfo[cur].label;
   }));
   $('copy').addEventListener('click', async () => {
     await navigator.clipboard.writeText($('t-' + cur).value);
@@ -167,7 +235,7 @@
       if (/^(script|iframe)$/i.test(el.tagName)) return;
       for (const a of ['src', 'poster', 'data-src', 'data-original']) add(el.getAttribute(a));
     });
-    doc.querySelectorAll('[srcset]').forEach((el) => el.getAttribute('srcset').split(',').forEach((p) => add(p.trim().split(/\s+/)[0])));
+    doc.querySelectorAll('[srcset]').forEach((el) => el.getAttribute('srcset').split(/,\s+|(?<=\s\d+(?:\.\d+)?[wx]),/i).forEach((p) => add(p.trim().split(/\s+/)[0])));
     doc.querySelectorAll('image, use').forEach((el) => add(el.getAttribute('href') || el.getAttribute('xlink:href')));
     doc.querySelectorAll('[style]').forEach((el) => scanCss(el.getAttribute('style'), add));
     doc.querySelectorAll('style').forEach((el) => scanCss(el.textContent, add));
@@ -190,7 +258,10 @@
   }
   async function gatherAssets(htmlList, cssList, extraUrls, onProgress) {
     const urls = new Set();
-    const add = (u) => { if (u && /^https?:/i.test(u.trim())) urls.add(u.trim()); };
+    const add = (u) => {
+      if (!u || !/^https?:/i.test(u.trim())) return;
+      urls.add(u.trim().split('#')[0]);
+    };
     htmlList.forEach((h) => scanHtml(h, add));
     cssList.forEach((c) => scanCss(c, add));
     extraUrls.forEach(add);
@@ -237,10 +308,12 @@
   }
 
   const save = (blob, name) => {
+    const u = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    a.href = u;
     a.download = name;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(u), 10000);
   };
   async function exportZip(btn, kind) {
     const label = btn.textContent;
@@ -267,6 +340,7 @@
         zip.file('index.html', applyMap(accurateDoc(false), assets.map, true));
       }
       assets.files.forEach((buf, path) => zip.file(path, buf));
+      zip.file('start-server.bat', '@echo off\r\nstart http://localhost:8000\r\npython -m http.server 8000\r\n');
       zip.file('_report.txt', `Source: ${b.url}\nElement: ${b.selector}\nAssets found: ${assets.total}\nDownloaded: ${assets.files.size}\nFailed: ${assets.failed.length}\n\n${assets.failed.join('\n')}\n`);
       btn.textContent = 'Creating ZIP…';
       save(await zip.generateAsync({ type: 'blob' }), code ? 'element.zip' : 'element-accurate.zip');
@@ -274,20 +348,23 @@
     } catch (e) {
       btn.textContent = 'Failed: ' + (e && e.message || e);
     }
-    setTimeout(() => { btn.textContent = label; btn.disabled = kind === 'acc' && !hasAcc; }, 3500);
+    setTimeout(() => { btn.textContent = dlInfo[cur].label; btn.disabled = false; }, 3500);
   }
-  $('zip').addEventListener('click', () => exportZip($('zip'), 'code'));
-  $('zipacc').addEventListener('click', () => exportZip($('zipacc'), 'acc'));
+  $('zip').addEventListener('click', () => {
+    if (cur === 'prev') { exportZip($('zip'), 'code'); return; }
+    const info = dlInfo[cur];
+    save(new Blob([$('t-' + cur).value], { type: info.mime }), info.file);
+  });
 
   /* ---------- notes ---------- */
   const n = b.notes || {};
   const lines = ['Both ZIP downloads include the images, fonts, background images and scripts used by the element in an <code>assets</code> folder, with all links rewritten to local paths. Anything that could not be downloaded is listed in <code>_report.txt</code>.'];
   lines.push('<b>Live preview:</b> runs the JavaScript that belongs to or references this element (scripts inside it, inline page scripts and external files that mention it) in an isolated sandbox, together with the extracted HTML and CSS, so hover effects, transitions and script-driven behavior can work. Behavior that depends on other parts of the original site\'s code may still differ. Errors from the scripts appear under the preview. If a script reports a missing global (for example "X is not defined"), the preview searches the page\'s other scripts for one that defines it and re-runs automatically, up to 5 rounds. The code ZIP loads the same scripts: script.js plus the downloaded files.');
   if (hasAcc) lines.push(`<b>Pixel-accurate snapshot:</b> ${b.accurate.count} elements with computed styles inlined. It matches the on-screen look at the current window size, but sizes are fixed (not responsive) and animations and hover effects are not included.`);
-  else if (b.accurate && b.accurate.error) lines.push('Pixel-accurate snapshot unavailable: ' + b.accurate.error);
+  else if (b.accurate && b.accurate.error) lines.push('Pixel-accurate snapshot unavailable: ' + escHtml(b.accurate.error));
   if (b.shadowCount) lines.push(`This element contains ${b.shadowCount} web component(s) using Shadow DOM. Their inner content is not in the HTML and CSS tabs; use the pixel-accurate snapshot to see it.`);
   if (n.fetchedViaProxy && n.fetchedViaProxy.length) lines.push(`Analyzed ${n.fetchedViaProxy.length} external CSS file(s) (from other domains) to extract the element's rules.`);
-  if (n.failedSheets && n.failedSheets.length) lines.push('These stylesheets could not be read, so some styles may be missing:<br>' + n.failedSheets.map((u) => '• ' + u).join('<br>'));
+  if (n.failedSheets && n.failedSheets.length) lines.push('These stylesheets could not be read, so some styles may be missing:<br>' + n.failedSheets.map((u) => '• ' + escHtml(u)).join('<br>'));
   lines.push('The extracted CSS may rely on styles inherited from parent elements (such as font and color), so compare the preview modes.');
   $('notes').innerHTML = lines.join('<br>');
 

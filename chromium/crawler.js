@@ -3,12 +3,56 @@ const startUrl = params.get('url');
 const maxDepth = Math.max(0, +params.get('depth') || 0);
 const maxPages = Math.max(1, +params.get('max') || 10);
 const keepJs = params.get('js') !== '0';
-const ORIGIN = new URL(startUrl).origin;
+const sourceTabId = Number(params.get('tabId')) || null;
+let ORIGIN = '';
+try { ORIGIN = new URL(startUrl).origin; } catch {}
 const MAX_ASSET = 15 * 1024 * 1024;
 
 const logEl = document.getElementById('log');
 const statusEl = document.getElementById('status');
-const log = (m) => { logEl.textContent += m + '\n'; logEl.scrollTop = logEl.scrollHeight; };
+const backBtn = document.getElementById('backBtn');
+if (backBtn) {
+  backBtn.addEventListener('click', async () => {
+    try {
+      if (sourceTabId) {
+        const t = await chrome.tabs.get(sourceTabId);
+        await chrome.tabs.update(sourceTabId, { active: true });
+        if (t && t.windowId != null) await chrome.windows.update(t.windowId, { focused: true });
+      } else if (startUrl && /^https?:/.test(startUrl)) {
+        await chrome.tabs.create({ url: startUrl });
+      }
+    } catch {
+      if (startUrl && /^https?:/.test(startUrl)) {
+        try { await chrome.tabs.create({ url: startUrl }); } catch {}
+      }
+    }
+    try {
+      const cur = await chrome.tabs.getCurrent();
+      if (cur && cur.id) await chrome.tabs.remove(cur.id);
+      else window.close();
+    } catch {
+      window.close();
+    }
+  });
+}
+const SVG_OK = '<svg class="log-svg" viewBox="0 0 16 16" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.5" stroke-opacity=".35"/><path d="M5.2 8.2 7.1 10.1 10.9 6.1"/></svg>';
+const SVG_ERR = '<svg class="log-svg" viewBox="0 0 16 16" fill="none" stroke="#f87171" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.5" stroke-opacity=".35"/><path d="M5.7 5.7 10.3 10.3M10.3 5.7 5.7 10.3"/></svg>';
+const log = (m) => {
+  const row = document.createElement('div');
+  const isOk = m.startsWith('✓ ');
+  const isErr = m.startsWith('✗ ');
+  row.className = 'log-line' + (isErr ? ' log-err' : '');
+  if (isOk || isErr) {
+    row.innerHTML = isOk ? SVG_OK : SVG_ERR;
+    const span = document.createElement('span');
+    span.textContent = m.slice(2);
+    row.appendChild(span);
+  } else {
+    row.textContent = m;
+  }
+  logEl.appendChild(row);
+  logEl.scrollTop = logEl.scrollHeight;
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const withTimeout = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
 
@@ -41,9 +85,12 @@ function extFromType(ct) {
   if (ct.includes('css')) return '.css';
   if (ct.includes('javascript')) return '.js';
   if (ct.includes('json')) return '.json';
+  if (ct.includes('wasm')) return '.wasm';
   if (ct.includes('woff2')) return '.woff2';
   if (ct.includes('woff')) return '.woff';
   if (ct.includes('svg')) return '.svg';
+  if (ct.includes('mp4')) return '.mp4';
+  if (ct.includes('webm')) return '.webm';
   const m = ct.match(/image\/(png|jpeg|gif|webp|avif)/);
   return m ? '.' + (m[1] === 'jpeg' ? 'jpg' : m[1]) : '';
 }
@@ -109,6 +156,14 @@ async function processCss(text, base, selfPath) {
   });
 }
 
+function rewriteJsOrigin(code) {
+  if (!code || !ORIGIN) return code;
+  const escOrigin = ORIGIN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return code.replace(new RegExp(escOrigin + '(?=/|["\'`])', 'g'), (m, off, str) => (
+    str[off + m.length] === '/' ? '' : '/'
+  ));
+}
+
 function getAsset(url) {
   if (assetCache.has(url)) return assetCache.get(url);
   const p = (async () => {
@@ -126,6 +181,8 @@ function getAsset(url) {
       if (/text\/css/i.test(ct) || /\.css$/i.test(path)) {
         files.set(path, '');
         files.set(path, await processCss(await r.text(), r.url || url, path));
+      } else if (/javascript/i.test(ct) || /\.m?js$/i.test(path)) {
+        files.set(path, rewriteJsOrigin(await r.text()));
       } else {
         files.set(path, await r.arrayBuffer());
       }
@@ -147,7 +204,7 @@ async function captureInPage() {
   try {
     const total = Math.min(document.documentElement.scrollHeight, 20000);
     const step = Math.max(600, window.innerHeight);
-    for (let y = 0; y < total; y += step) { window.scrollTo(0, y); await sleep(100); }
+    for (let y = 0; y < total; y += step) { window.scrollTo(0, y); await sleep(180); }
     window.scrollTo(0, 0);
   } catch (e) {}
   let last = -1, stable = 0;
@@ -235,11 +292,15 @@ async function rewritePage(pg, pages) {
     const tag = el.tagName.toLowerCase();
     if (tag === 'a' || tag === 'area' || tag === 'iframe' || tag === 'form') continue;
 
-    if (tag === 'script' && el.hasAttribute('src')) {
-      const abs = toAbs(el.getAttribute('src'));
-      if (abs && skipHost.test(new URL(abs).hostname)) { el.remove(); continue; }
+    if (tag === 'script') {
+      if (el.hasAttribute('src')) {
+        const abs = toAbs(el.getAttribute('src'));
+        if (abs && skipHost.test(new URL(abs).hostname)) { el.remove(); continue; }
+      } else if (el.textContent) {
+        el.textContent = rewriteJsOrigin(el.textContent);
+      }
     }
-    for (const attr of ['src', 'poster', 'data-src', 'data-original']) {
+    for (const attr of ['src', 'poster', 'data-src', 'data-original', 'data-animation-path']) {
       if (el.hasAttribute(attr)) {
         tasks.push(local(el.getAttribute(attr)).then((r) => {
           if (r) { el.setAttribute(attr, r); el.removeAttribute('integrity'); el.removeAttribute('crossorigin'); }
@@ -256,7 +317,7 @@ async function rewritePage(pg, pages) {
       }
     }
     if (el.hasAttribute('srcset')) {
-      const parts = el.getAttribute('srcset').split(',').map((s) => s.trim()).filter(Boolean);
+      const parts = el.getAttribute('srcset').split(/,\s+|(?<=\s\d+(?:\.\d+)?[wx]),/i).map((s) => s.trim()).filter(Boolean);
       tasks.push(Promise.all(parts.map(async (part) => {
         const [u, ...d] = part.split(/\s+/);
         const r = await local(u);
@@ -295,11 +356,21 @@ async function unregisterRT() {
 }
 
 async function main() {
+  if (!startUrl || !/^https?:/.test(startUrl) || !ORIGIN) {
+    statusEl.textContent = 'Invalid or missing URL';
+    log('Please provide a valid http/https URL.');
+    if (backBtn) backBtn.disabled = false;
+    return;
+  }
   await unregisterRT();
-  await chrome.scripting.registerContentScripts([{
-    id: 'rt', matches: ['<all_urls>'], js: ['early.js'],
-    runAt: 'document_start', world: 'MAIN', persistAcrossSessions: false
-  }]);
+  try {
+    await chrome.scripting.registerContentScripts([{
+      id: 'rt', matches: ['<all_urls>'], js: ['early.js'],
+      runAt: 'document_start', world: 'MAIN', persistAcrossSessions: false
+    }]);
+  } catch (e) {
+    log('Note: could not register early timing script: ' + (e.message || e));
+  }
 
   // the capture window covers only the right side so this page stays visible (hidden windows get throttled timers)
   const aw = screen.availWidth || 1280, ah = screen.availHeight || 800;
@@ -339,6 +410,18 @@ async function main() {
         if (!result) { log('✗ Could not capture: ' + url); continue; }
         const finalUrl = norm(result.url);
         if (new URL(finalUrl).origin !== ORIGIN || pages.has(finalUrl)) { log('Skipped: ' + finalUrl); continue; }
+        if (keepJs) {
+          try {
+            const rawRes = await fetch(finalUrl, { credentials: 'include' });
+            if (rawRes.ok && /text\/html/i.test(rawRes.headers.get('content-type') || '')) {
+              const rawHtml = await rawRes.text();
+              const rawDoc = new DOMParser().parseFromString(rawHtml, 'text/html');
+              if (rawDoc.body && rawDoc.body.querySelectorAll('*').length >= 15 && rawDoc.body.textContent.trim().length >= 80) {
+                result.html = rawHtml;
+              }
+            }
+          } catch {}
+        }
         let path = pagePath(finalUrl);
         if (usedPaths.has(path)) path = path.replace(/\.html$/, '_' + hash(finalUrl) + '.html');
         usedPaths.set(path, finalUrl);
@@ -361,11 +444,16 @@ async function main() {
     await unregisterRT();
   }
 
-  // Phase 2: download every file the browser actually loaded
-  statusEl.textContent = 'Downloading CSS, JS, images and fonts...';
-  const skipTypes = /^(fetch|xmlhttprequest|beacon|iframe|frame|ping)$/;
+  // Phase 2: download every file the browser actually loaded (including Lottie/Rive/WASM/media fetched via XHR/fetch)
+  statusEl.textContent = 'Downloading CSS, JS, images, animations and fonts...';
+  const skipTypes = /^(beacon|iframe|frame|ping)$/;
+  const fetchAssetExt = /\.(json|lottie|riv|wasm|glb|gltf|bin|hdr|exr|fbx|obj|mtl|svg|png|jpe?g|gif|webp|avif|mp4|webm|mp3|wav|ogg|aac|m4a|woff2?|ttf|otf|css|m?js)(\?|#|$)/i;
   for (const pg of pages.values()) {
-    await Promise.all(pg.res.filter((r) => /^https?:/.test(r.url) && !skipTypes.test(r.type)).map((r) => getAsset(r.url)));
+    await Promise.all(
+      pg.res
+        .filter((r) => /^https?:/.test(r.url) && !skipTypes.test(r.type) && (!/^(fetch|xmlhttprequest)$/.test(r.type) || fetchAssetExt.test(r.url)))
+        .map((r) => getAsset(r.url))
+    );
   }
 
   // Phase 3: rewrite links
@@ -386,16 +474,20 @@ async function main() {
   const zip = new JSZip();
   files.forEach((content, path) => zip.file(path, content));
   const blob = await zip.generateAsync({ type: 'blob' });
+  const zipUrl = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
+  a.href = zipUrl;
   a.download = new URL(startUrl).hostname + '.zip';
   a.click();
-  statusEl.textContent = `Done ✅ (${pages.size} pages, ${files.size} files, ${failed.length} failed)`;
+  setTimeout(() => URL.revokeObjectURL(zipUrl), 10000);
+  statusEl.textContent = `Info: ${pages.size} pages, ${files.size} files, ${failed.length} failed`;
+  if (backBtn) backBtn.disabled = false;
 }
 
 main().catch(async (e) => {
   statusEl.textContent = 'An error occurred';
   log(String(e && e.stack || e));
+  if (backBtn) backBtn.disabled = false;
   try { if (winId) await chrome.windows.remove(winId); } catch {}
   await unregisterRT();
 });

@@ -8,11 +8,26 @@
   body { font-family: 'Segoe UI', system-ui, Arial, sans-serif; margin: 0; padding: 14px; }
   #status { font-weight: bold; margin-bottom: 10px; }
   #log { background: #111; color: #9f9; height: 75vh; overflow: auto; padding: 10px; font: 12px monospace; white-space: pre-wrap; border-radius: 6px; }
+  .log-line { display: flex; align-items: center; gap: 6px; line-height: 1.55; }
+  .log-err { color: #f87171; }
+  .log-svg { width: 14px; height: 14px; flex: 0 0 14px; display: block; }
+  .footer { display: flex; justify-content: flex-end; margin-top: 12px; }
+  #backBtn {
+    padding: 9px 20px; border: 0; border-radius: 999px; background: #2563eb; color: #fff;
+    font: 600 14px 'Segoe UI', system-ui, Arial, sans-serif; cursor: pointer;
+    box-shadow: 0 2px 8px rgba(37, 99, 235, .28); transition: filter .12s ease, transform .12s ease, background .2s ease, opacity .2s ease;
+  }
+  #backBtn:hover:not(:disabled) { filter: brightness(1.06); transform: translateY(-1px); }
+  #backBtn:active:not(:disabled) { transform: translateY(0); }
+  #backBtn:disabled { background: #94a3b8; opacity: .55; box-shadow: none; cursor: not-allowed; pointer-events: none; }
 </style>
 </head>
 <body>
   <div id="status">Working...</div>
   <div id="log"></div>
+  <div class="footer">
+    <button id="backBtn" type="button" disabled>Done</button>
+  </div>
   <script src="jszip.min.js"></script>
   <script src="crawler.js"></script>
 </body>
