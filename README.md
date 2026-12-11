@@ -2,9 +2,8 @@
 
 A modern, lightweight, and powerful browser extension to extract a live page, all linked pages, or any isolated element (HTML, CSS, and JS) across the web into clean code and offline-ready ZIP packages.
 
-<div align="center">
-  <img src="https://github.com/hamzabellouch/site-ex/blob/main/Site%20Ex.jpg" width="800"/>
-</div>
+<img width="6000" height="3375" alt="site-extractor" src="https://github.com/user-attachments/assets/ca1b21d2-a0ab-4b6a-978d-54bdee7a092a" />
+
 
 Compatible with all major browsers: **Chrome, Brave, Edge, Opera (Chromium-based)** and **Mozilla Firefox**.
 
