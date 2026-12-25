@@ -135,7 +135,7 @@ firefox/
 > There is always a possibility of error or website incompatibility, so we assume no responsibility for any inaccuracies.
 
 
-### <a name="Copyright©2026"></a> Copyright © 2026
+### <a name="Copyright©2027"></a> Copyright © 2027
 
 Thank you for engaging with us. For inquiries or collaboration, please contact:  
 hamzabellouchcontact@gmail.com
